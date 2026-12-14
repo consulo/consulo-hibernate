@@ -1,33 +1,31 @@
 /*
  * Copyright (c) 2000-2007 JetBrains s.r.o. All Rights Reserved.
  */
-
 package com.intellij.hibernate.impl.model.manipulators;
 
+import com.intellij.hibernate.impl.model.xml.impl.mapping.HbmEmbeddableImpl;
 import com.intellij.hibernate.model.enums.CascadeType;
 import com.intellij.hibernate.model.enums.HibernateAttributeType;
 import com.intellij.hibernate.model.enums.LazyType;
 import com.intellij.hibernate.model.enums.NotFoundType;
-import com.intellij.hibernate.impl.model.xml.impl.mapping.HbmEmbeddableImpl;
 import com.intellij.hibernate.model.xml.mapping.*;
+import com.intellij.java.language.psi.*;
+import com.intellij.java.language.psi.util.PropertyMemberType;
 import com.intellij.javaee.model.common.persistence.mapping.AttributeType;
 import com.intellij.jpa.model.manipulators.ObjectManipulatorBase;
-import consulo.ui.ex.action.AnActionEvent;
-import consulo.util.lang.Pair;
-import consulo.util.lang.ref.Ref;
-import com.intellij.persistence.facet.PersistenceHelper;
 import com.intellij.persistence.database.DatabaseColumnInfo;
 import com.intellij.persistence.database.DatabaseTableInfo;
+import com.intellij.persistence.facet.PersistenceHelper;
 import com.intellij.persistence.model.*;
 import com.intellij.persistence.model.manipulators.PersistenceAction;
 import com.intellij.persistence.model.manipulators.PersistentObjectManipulator;
 import com.intellij.persistence.util.JavaContainerType;
 import com.intellij.persistence.util.PersistenceCommonUtil;
-import com.intellij.java.language.psi.*;
-import com.intellij.java.language.psi.util.PropertyMemberType;
 import consulo.language.psi.PsiElement;
 import consulo.language.util.IncorrectOperationException;
-import consulo.util.lang.function.PairProcessor;
+import consulo.ui.ex.action.AnActionEvent;
+import consulo.util.lang.Pair;
+import consulo.util.lang.ref.SimpleReference;
 import consulo.util.lang.reflect.ReflectionUtil;
 import consulo.xml.dom.DomElement;
 import jakarta.annotation.Nonnull;
@@ -36,6 +34,7 @@ import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.BiPredicate;
 
 /**
  * @author Gregory.Shrago
@@ -45,8 +44,9 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     super(target);
   }
 
+  @Override
   public List<PersistenceAction> getCreateActions() {
-    final ArrayList<PersistenceAction> result = new ArrayList<PersistenceAction>();
+    List<PersistenceAction> result = new ArrayList<>();
     for (AttributeType type : AttributeType.values()) {
       if (type instanceof HibernateAttributeType &&
           ReflectionUtil.isAssignable(DomElement.class, type.getAttributeClass())) {
@@ -62,10 +62,12 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     return result;
   }
 
+  @Override
   public void setTable(final DatabaseTableInfo tableInfo) throws IncorrectOperationException {
     throw new AssertionError("operation not supported");
   }
 
+  @Override
   public PersistentEmbeddedAttribute addEmbeddedAttribute(final PersistentEmbeddable embeddable, final String attributeName, final PropertyMemberType accessMode)
     throws IncorrectOperationException {
     final HbmEmbeddableImpl object = getManipulatorTarget();
@@ -108,62 +110,57 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     return result.get(0);
   }
 
-  public PersistentRelationshipAttribute addRelationshipAttribute(final PersistentEntityBase entity, final RelationshipType relationshipType,
-                                                                  final JavaContainerType containerType, final String attributeName, final String targetAttributeName,
-                                                                  final boolean inverse,
-                                                                  final boolean optional,
-                                                                  final String fetchType,
-                                                                  final Collection<String> cascadeVariants,
-                                                                  final PropertyMemberType accessMode) throws IncorrectOperationException {
+  @Override
+  public PersistentRelationshipAttribute addRelationshipAttribute(
+    final PersistentEntityBase entity,
+    final RelationshipType relationshipType,
+    final JavaContainerType containerType,
+    final String attributeName,
+    final String targetAttributeName,
+    final boolean inverse,
+    final boolean optional,
+    final String fetchType,
+    final Collection<String> cascadeVariants,
+    final PropertyMemberType accessMode
+  ) throws IncorrectOperationException {
     assert !relationshipType.isMany(false) : "to-many associations forbidden";
-    final ArrayList<HbmRelationAttributeBase> results = new ArrayList<HbmRelationAttributeBase>();
-    processDefiningAttributes(new PairProcessor<HbmEmbeddedAttributeBase, AttributeManipulator>() {
-      public boolean process(final HbmEmbeddedAttributeBase hbmEmbeddedAttributeBase, final AttributeManipulator attributeManipulator) {
-        final HbmRelationAttributeBase attrBase;
-        switch (relationshipType) {
-          case MANY_TO_ONE:
-            attrBase = attributeManipulator.addManyToOne(hbmEmbeddedAttributeBase);
-            break;
-          case ONE_TO_ONE:
-            attrBase = attributeManipulator.addOneToOne(hbmEmbeddedAttributeBase);
-            break;
-          default:
-            throw new AssertionError();
+    List<HbmRelationAttributeBase> results = new ArrayList<>();
+    processDefiningAttributes((hbmEmbeddedAttributeBase, attributeManipulator) -> {
+      HbmRelationAttributeBase attrBase = switch (relationshipType) {
+        case MANY_TO_ONE -> attributeManipulator.addManyToOne(hbmEmbeddedAttributeBase);
+        case ONE_TO_ONE -> attributeManipulator.addOneToOne(hbmEmbeddedAttributeBase);
+        default -> throw new AssertionError();
+      };
+      if (attrBase != null) {
+        attrBase.getName().setValue(attributeName);
+        final List<CascadeType> cascadeTypesValue = new ArrayList<>();
+        for (CascadeType type : CascadeType.values()) {
+          if (cascadeVariants.contains(type.getDisplayName())) {
+            cascadeTypesValue.add(type);
+          }
         }
-        if (attrBase != null) {
-          attrBase.getName().setValue(attributeName);
-          attrBase.getName().setValue(attributeName);
-          final List<CascadeType> cascadeTypesValue = new ArrayList<CascadeType>();
-          for (CascadeType type : CascadeType.values()) {
-            if (cascadeVariants.contains(type.getDisplayName())) {
-              cascadeTypesValue.add(type);
-            }
-          }
-          if (!cascadeTypesValue.isEmpty()) {
-            attrBase.getCascade().setValue(cascadeTypesValue);
-          }
-          if (fetchType != null) {
-            for (LazyType type : LazyType.values()) {
-              if (type.getDisplayName().equals(fetchType)) {
-                attrBase.getLazy().setValue(type);
-                break;
-              }
-            }
-          }
-          if (optional && attrBase instanceof HbmRelationAttributeBase.AnyToManyBase) {
-            ((HbmRelationAttributeBase.AnyToManyBase)attrBase).getNotFound()
-                .setValue(optional ? NotFoundType.IGNORE : NotFoundType.EXCEPTION);
-          }
-          if (inverse) {
-            final DomElement parent = attrBase.getParent();
-            if (parent instanceof HbmContainer && !(parent instanceof HbmPrimitiveArray || parent instanceof HbmIdbag)) {
-              ((HbmContainer)parent).getInverse().setValue(Boolean.TRUE);
-            }
-          }
-          results.add(attrBase);
+        if (!cascadeTypesValue.isEmpty()) {
+          attrBase.getCascade().setValue(cascadeTypesValue);
         }
-        return true;
+        if (fetchType != null) {
+          for (LazyType type : LazyType.values()) {
+            if (type.getDisplayName().equals(fetchType)) {
+              attrBase.getLazy().setValue(type);
+              break;
+            }
+          }
+        }
+        if (optional && attrBase instanceof HbmRelationAttributeBase.AnyToManyBase anyToMany) {
+          anyToMany.getNotFound().setValue(NotFoundType.IGNORE);
+        }
+        if (inverse
+          && attrBase.getParent() instanceof HbmContainer container
+          && !(container instanceof HbmPrimitiveArray || container instanceof HbmIdbag)) {
+          container.getInverse().setValue(Boolean.TRUE);
+        }
+        results.add(attrBase);
       }
+      return true;
     });
     if (results.isEmpty()) return null;
 
@@ -185,40 +182,40 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     return results.get(0);
   }
 
+  @Override
   public void addCascadeVariants(final Collection<String> cascadeVariants) {
     for (CascadeType type : CascadeType.values()) {
       cascadeVariants.add(type.getValue());
     }
   }
 
+  @Override
   public void addFetchVariants(final Collection<String> fetchVariants) {
     for (LazyType type : LazyType.values()) {
       fetchVariants.add(type.getDisplayName());
     }
   }
 
-  private boolean processDefiningAttributes(final PairProcessor<HbmEmbeddedAttributeBase, AttributeManipulator> processor) {
+  private boolean processDefiningAttributes(BiPredicate<HbmEmbeddedAttributeBase, AttributeManipulator> processor) {
     final HbmEmbeddableImpl object = getManipulatorTarget();
     for (HbmEmbeddedAttributeBase attribute : object.getDefiningAttributes()) {
       final AttributeManipulator manipulator = AttributeManipulator.getManipulator(attribute);
-      if (!processor.process(attribute, manipulator)) return false;
+      if (!processor.test(attribute, manipulator)) return false;
     }
     return true;
   }
 
   public PersistentAttribute addAttribute(final String name, final PsiType attributeType, final PropertyMemberType accessType,
                                           final Collection<? extends DatabaseColumnInfo> columns) throws IncorrectOperationException {
-    final Ref<PersistentAttribute> firstRef = Ref.create(null);
-    processDefiningAttributes(new PairProcessor<HbmEmbeddedAttributeBase, AttributeManipulator>() {
-      public boolean process(final HbmEmbeddedAttributeBase hbmEmbeddedAttributeBase, final AttributeManipulator attributeManipulator) {
-        final HbmPropertyBase attrBase = attributeManipulator.addProperty(hbmEmbeddedAttributeBase);
-        if (attrBase != null) {
-          attrBase.getName().setValue(name);
-          HibernateObjectManipulator.setColumns(attrBase, columns, true, isGenerateColumnProperties());
-          if (firstRef.isNull()) firstRef.set(attrBase);
-        }
-        return true;
+    final SimpleReference<PersistentAttribute> firstRef = SimpleReference.create(null);
+    processDefiningAttributes((hbmEmbeddedAttributeBase, attributeManipulator) -> {
+      final HbmPropertyBase attrBase = attributeManipulator.addProperty(hbmEmbeddedAttributeBase);
+      if (attrBase != null) {
+        attrBase.getName().setValue(name);
+        HibernateObjectManipulator.setColumns(attrBase, columns, true, isGenerateColumnProperties());
+        if (firstRef.isNull()) firstRef.set(attrBase);
       }
+      return true;
     });
     final PsiClass curClass;
     if ((curClass = ensureClassExists()) == null) return firstRef.get();
@@ -228,29 +225,33 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     return firstRef.get();
   }
 
+  @Override
   public PersistentAttribute addIdAttribute(final boolean compositeId, final String name, final PsiType attributeType, final PropertyMemberType accessType,
                                             final Collection<? extends DatabaseColumnInfo> columns) throws IncorrectOperationException {
     throw new UnsupportedOperationException("addIdAttribute not supported");
   }
 
+  @Override
   public void setIdClass(final String qualifiedName) throws IncorrectOperationException {
     throw new UnsupportedOperationException("setIdClass not supported");
   }
 
+  @Override
   public void addNamedQuery(final String queryName, final String queryText) {
     throw new UnsupportedOperationException("addNamedQuery not supported");
   }
 
   public static class MyDomAttributeAction extends MyAttributeAction<HibernateEmbeddableManipulator> {
-
     public MyDomAttributeAction(final HibernateEmbeddableManipulator manipulator, final HibernateAttributeType attributeType) {
       super(manipulator, attributeType);
     }
 
+    @Override
     protected RelationshipType getRelationshipType() {
       return myAttributeType.getRelationshipType();
     }
 
+    @Override
     public void update(final AnActionEvent e) {
       super.update(e);
       if (getPresentation().isEnabled()) {
@@ -265,86 +266,83 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
       return false;
     }
 
+    @Override
     public void invokeAction(@Nonnull final Collection<PsiElement> result) throws IncorrectOperationException {
       final Pair<JavaContainerType,PsiType> collectionType = PersistenceCommonUtil.getContainerType(myInfo.type);
       final PsiClass attributeClass = myInfo.type instanceof PsiClassType? ((PsiClassType)myInfo.type).resolve() : null;
       final PsiClass elementClass = collectionType.getSecond() instanceof PsiClassType? ((PsiClassType)collectionType.getSecond()).resolve() : null;
-      getManipulator().processDefiningAttributes(new PairProcessor<HbmEmbeddedAttributeBase, AttributeManipulator>() {
-        public boolean process(final HbmEmbeddedAttributeBase hbmEmbeddedAttributeBase, final AttributeManipulator attributeManipulator) {
-          final HbmContainer attributeContainer;
-          if (myAttributeType.isContainer()) {
-            assert collectionType.getFirst() != null;
-            final boolean isPrimitive = collectionType.getSecond() != null && collectionType.getSecond() instanceof PsiPrimitiveType;
-            attributeContainer = attributeManipulator.addContainer(hbmEmbeddedAttributeBase, collectionType.getFirst(), isPrimitive);
-          }
-          else {
-            attributeContainer = null;
-          }
-
-          final HbmAttributeBase attribute;
-          if (myAttributeType == HibernateAttributeType.ANY) {
-            attribute = attributeManipulator.addAny(hbmEmbeddedAttributeBase);
-          }
-          else if (myAttributeType == HibernateAttributeType.COMPONENT) {
-            final HbmEmbeddedAttributeBase component = attributeManipulator.addComponent(hbmEmbeddedAttributeBase);
-            if (component != null) {
-              component.getClazz().setValue(attributeClass);
-            }
-            attribute = component;
-          }
-          else if (myAttributeType == HibernateAttributeType.DYNAMIC_COMPONENT) {
-            attribute = attributeManipulator.addDynamicComponent(hbmEmbeddedAttributeBase);
-          }
-          else if (myAttributeType == HibernateAttributeType.COMPOSITE_ELEMENTS) {
-            if (attributeContainer != null) {
-              final HbmCompositeElement compositeElement = attributeContainer.getCompositeElement();
-              compositeElement.getClazz().setValue(elementClass);
-              attribute = compositeElement;
-            }
-            else attribute = null;
-          }
-          else if (myAttributeType == HibernateAttributeType.ELEMENTS) {
-            if (attributeContainer != null) {
-              final HbmElement element = attributeContainer.getElement();
-              element.getTypeAttr().setValue(collectionType.getSecond());
-              attribute = element;
-            }
-            else attribute = null;
-          }
-          else if (myAttributeType == HibernateAttributeType.MANY_TO_ONE) {
-            attribute = attributeManipulator.addManyToOne(hbmEmbeddedAttributeBase);
-          }
-          else if (myAttributeType == HibernateAttributeType.ONE_TO_ONE) {
-            attribute = attributeManipulator.addOneToOne(hbmEmbeddedAttributeBase);
-          }
-          else if (myAttributeType == HibernateAttributeType.PROPERTY) {
-            attribute = attributeManipulator.addProperty(hbmEmbeddedAttributeBase);
-          }
-          else {
-            throw new AssertionError("invalid type: " + myAttributeType);
-          }
-          if (attribute != null) {
-            attribute.getName().setValue(myInfo.name);
-            if (getRelationshipType() != null) {
-              ((HbmRelationAttributeBase)attribute).getTargetEntityClass()
-                  .setValue(myAttributeType.isContainer() ? elementClass : attributeClass);
-              if (myInfo.inverse) {
-                final DomElement parent = attribute.getParent();
-                if (parent instanceof HbmContainer && !(parent instanceof HbmPrimitiveArray || parent instanceof HbmIdbag)) {
-                  ((HbmContainer)parent).getInverse().setValue(Boolean.TRUE);
-                }
-              }
-            }
-          }
-          return true;
+      getManipulator().processDefiningAttributes((hbmEmbeddedAttributeBase, attributeManipulator) -> {
+        final HbmContainer attributeContainer;
+        if (myAttributeType.isContainer()) {
+          assert collectionType.getFirst() != null;
+          final boolean isPrimitive = collectionType.getSecond() != null && collectionType.getSecond() instanceof PsiPrimitiveType;
+          attributeContainer = attributeManipulator.addContainer(hbmEmbeddedAttributeBase, collectionType.getFirst(), isPrimitive);
         }
+        else {
+          attributeContainer = null;
+        }
+
+        final HbmAttributeBase attribute;
+        if (myAttributeType == HibernateAttributeType.ANY) {
+          attribute = attributeManipulator.addAny(hbmEmbeddedAttributeBase);
+        }
+        else if (myAttributeType == HibernateAttributeType.COMPONENT) {
+          final HbmEmbeddedAttributeBase component = attributeManipulator.addComponent(hbmEmbeddedAttributeBase);
+          if (component != null) {
+            component.getClazz().setValue(attributeClass);
+          }
+          attribute = component;
+        }
+        else if (myAttributeType == HibernateAttributeType.DYNAMIC_COMPONENT) {
+          attribute = attributeManipulator.addDynamicComponent(hbmEmbeddedAttributeBase);
+        }
+        else if (myAttributeType == HibernateAttributeType.COMPOSITE_ELEMENTS) {
+          if (attributeContainer != null) {
+            final HbmCompositeElement compositeElement = attributeContainer.getCompositeElement();
+            compositeElement.getClazz().setValue(elementClass);
+            attribute = compositeElement;
+          }
+          else attribute = null;
+        }
+        else if (myAttributeType == HibernateAttributeType.ELEMENTS) {
+          if (attributeContainer != null) {
+            final HbmElement element = attributeContainer.getElement();
+            element.getTypeAttr().setValue(collectionType.getSecond());
+            attribute = element;
+          }
+          else attribute = null;
+        }
+        else if (myAttributeType == HibernateAttributeType.MANY_TO_ONE) {
+          attribute = attributeManipulator.addManyToOne(hbmEmbeddedAttributeBase);
+        }
+        else if (myAttributeType == HibernateAttributeType.ONE_TO_ONE) {
+          attribute = attributeManipulator.addOneToOne(hbmEmbeddedAttributeBase);
+        }
+        else if (myAttributeType == HibernateAttributeType.PROPERTY) {
+          attribute = attributeManipulator.addProperty(hbmEmbeddedAttributeBase);
+        }
+        else {
+          throw new AssertionError("invalid type: " + myAttributeType);
+        }
+        if (attribute != null) {
+          attribute.getName().setValue(myInfo.name);
+          if (getRelationshipType() != null) {
+            ((HbmRelationAttributeBase)attribute).getTargetEntityClass()
+              .setValue(myAttributeType.isContainer() ? elementClass : attributeClass);
+            if (myInfo.inverse
+              && attribute.getParent() instanceof HbmContainer container
+              && !(container instanceof HbmPrimitiveArray || container instanceof HbmIdbag)) {
+              container.getInverse().setValue(Boolean.TRUE);
+            }
+          }
+        }
+        return true;
       });
       super.invokeAction(result);
     }
   }
 
   public abstract static class AttributeManipulator {
-
     public static AttributeManipulator getManipulator(final HbmEmbeddedAttributeBase attribute) {
       if (attribute instanceof HbmComponent) return COMPONENT;
       if (attribute instanceof HbmCompositeElement) return COMPOSITE_ELEMENT;
@@ -356,49 +354,51 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
     public static final AttributeManipulator EMPTY = new AttributeManipulator() {
     };
     public static final AttributeManipulator COMPONENT = new AttributeManipulator() {
+      @Override
       public boolean acceptsAttribute(final HibernateAttributeType type) {
         return true;
       }
 
+      @Override
       public HbmAny addAny(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmComponent)attribute).addAny();
       }
 
+      @Override
       public HbmManyToOneBase addManyToOne(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmComponent)attribute).addManyToOne();
       }
 
+      @Override
       public HbmOneToOne addOneToOne(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmComponent)attribute).addOneToOne();
       }
 
+      @Override
       public HbmEmbeddedAttributeBase addComponent(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmComponent)attribute).addComponent();
       }
 
+      @Override
       public HbmDynamicComponent addDynamicComponent(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmComponent)attribute).addDynamicComponent();
       }
 
+      @Override
       public HbmContainer addContainer(final HbmEmbeddedAttributeBase attribute, final JavaContainerType containerType, final boolean isPrimitive) {
         final HbmComponent component = (HbmComponent)attribute;
-        switch (containerType) {
-          case ARRAY:
-            return isPrimitive ? component.addPrimitiveArray() : component.addArray();
-          case COLLECTION:
-            return component.addSet();
-          case LIST:
-            return component.addList();
-          case MAP:
-            return component.addMap();
-          case SET:
-            return component.addSet();
-        }
-        throw new AssertionError(containerType);
+        return switch (containerType) {
+          case ARRAY -> isPrimitive ? component.addPrimitiveArray() : component.addArray();
+          case COLLECTION -> component.addSet();
+          case LIST -> component.addList();
+          case MAP -> component.addMap();
+          case SET -> component.addSet();
+        };
       }
 
     };
     public static final AttributeManipulator COMPOSITE_ELEMENT = new AttributeManipulator() {
+      @Override
       public boolean acceptsAttribute(final HibernateAttributeType type) {
         return type == HibernateAttributeType.ANY ||
                type == HibernateAttributeType.COMPOSITE_ELEMENTS ||
@@ -406,37 +406,45 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
                type == HibernateAttributeType.MANY_TO_ONE;
       }
 
+      @Override
       public HbmAny addAny(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeElement)attribute).addAny();
       }
 
+      @Override
       public HbmPropertyBase addProperty(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeElement)attribute).addProperty();
       }
 
+      @Override
       public HbmManyToOneBase addManyToOne(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeElement)attribute).addManyToOne();
       }
 
+      @Override
       public HbmEmbeddedAttributeBase addComponent(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeElement)attribute).addNestedCompositeElement();
       }
     };
 
     public static final AttributeManipulator COMPOSITE_ID = new AttributeManipulator() {
+      @Override
       public boolean acceptsAttribute(final HibernateAttributeType type) {
         return type == HibernateAttributeType.PROPERTY || type == HibernateAttributeType.MANY_TO_ONE;
       }
 
+      @Override
       public HbmManyToOneBase addManyToOne(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeId)attribute).addManyToOne();
       }
 
+      @Override
       public HbmPropertyBase addProperty(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmCompositeId)attribute).addProperty();
       }
     };
     public static final AttributeManipulator NESTED_COMPOSITE_ELEMENT = new AttributeManipulator() {
+      @Override
       public boolean acceptsAttribute(final HibernateAttributeType type) {
         return type == HibernateAttributeType.ANY ||
                type == HibernateAttributeType.COMPOSITE_ELEMENTS ||
@@ -444,18 +452,22 @@ public class HibernateEmbeddableManipulator extends ObjectManipulatorBase<HbmEmb
                type == HibernateAttributeType.MANY_TO_ONE;
       }
 
+      @Override
       public HbmAny addAny(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmNestedCompositeElement)attribute).addAny();
       }
 
+      @Override
       public HbmPropertyBase addProperty(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmNestedCompositeElement)attribute).addProperty();
       }
 
+      @Override
       public HbmManyToOneBase addManyToOne(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmNestedCompositeElement)attribute).addManyToOne();
       }
 
+      @Override
       public HbmEmbeddedAttributeBase addComponent(final HbmEmbeddedAttributeBase attribute) {
         return ((HbmNestedCompositeElement)attribute).addNestedCompositeElement();
       }
