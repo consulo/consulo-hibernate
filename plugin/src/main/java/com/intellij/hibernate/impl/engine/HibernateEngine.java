@@ -1,7 +1,6 @@
 /*
  * Copyright (c) 2000-2007 JetBrains s.r.o. All Rights Reserved.
  */
-
 package com.intellij.hibernate.impl.engine;
 
 import com.intellij.hibernate.localize.HibernateLocalize;
@@ -27,8 +26,8 @@ import com.intellij.persistence.run.AbstractQueryLanguageConsole;
 import com.intellij.persistence.run.ConsoleContextProvider;
 import com.intellij.persistence.run.ConsoleOutputProcessAdapter;
 import com.intellij.persistence.util.PersistenceUtil;
-import consulo.application.ApplicationManager;
-import consulo.application.util.function.Computable;
+import consulo.annotation.access.RequiredReadAction;
+import consulo.application.ReadAction;
 import consulo.compiler.CompilerPaths;
 import consulo.dataContext.DataContext;
 import consulo.dataContext.DataManager;
@@ -54,26 +53,26 @@ import consulo.process.ExecutionException;
 import consulo.process.ProcessHandler;
 import consulo.process.event.ProcessEvent;
 import consulo.process.event.ProcessListener;
+import consulo.ui.annotation.RequiredUIAccess;
 import consulo.util.collection.ContainerUtil;
 import consulo.util.concurrent.ActionCallback;
 import consulo.util.io.ClassPathUtil;
 import consulo.util.io.FileUtil;
 import consulo.util.lang.Pair;
+import consulo.util.lang.StringEscapeUtil;
 import consulo.util.lang.StringUtil;
-import consulo.util.lang.ref.Ref;
+import consulo.util.lang.ref.SimpleReference;
 import consulo.virtualFileSystem.VirtualFile;
 import consulo.virtualFileSystem.fileType.FileTypeRegistry;
 import consulo.virtualFileSystem.util.VirtualFileUtil;
-import consulo.xml.language.psi.XmlFile;
 import consulo.xml.dom.DomFileElement;
 import consulo.xml.dom.DomManager;
 import consulo.xml.dom.GenericValue;
 import consulo.xml.dom.ModelMergerUtil;
-import gnu.trove.THashSet;
+import consulo.xml.language.psi.XmlFile;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.jdom.Element;
-import org.jetbrains.annotations.NonNls;
 
 import java.io.File;
 import java.io.IOException;
@@ -84,7 +83,7 @@ import java.util.*;
  * @author Gregory.Shrago
  */
 public class HibernateEngine implements Disposable {
-  @NonNls static final String MAIN_CLASS = "com.intellij.hibernate.console.HibernateConsoleMain";
+  static final String MAIN_CLASS = "com.intellij.hibernate.console.HibernateConsoleMain";
 
   // TODO: DefaultProgramRunner.CONTENT_TO_REUSE was removed in Consulo 3 - define locally for compatibility
   @SuppressWarnings("unchecked")
@@ -97,21 +96,21 @@ public class HibernateEngine implements Disposable {
   private volatile ProcessHandler myProcessHandler;
   private RunContentDescriptor myDescriptor;
   private File myTemporaryHibernateConfig;
-  private final Ref<Object> myResponse = Ref.create(null);
+  private final SimpleReference<Object> myResponse = SimpleReference.create(null);
   private ProcessListener myProcessListener;
 
   private enum State {INIT, CONFIG, FACTORY}
   private State myState = null;
 
-  public static boolean isAvailable(final Module module ) {
-    final PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject())
+  public static boolean isAvailable(Module module) {
+    PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject())
       .findClass("org.hibernate.engine.SessionFactoryImplementor", GlobalSearchScope.moduleWithDependenciesAndLibrariesScope(module));
-    final PsiFile containingFile = psiClass == null? null : psiClass.getContainingFile();
-    return containingFile != null &&
-           ProjectRootManager.getInstance(module.getProject()).getFileIndex().isInLibraryClasses(containingFile.getVirtualFile());
+    PsiFile containingFile = psiClass == null? null : psiClass.getContainingFile();
+    return containingFile != null
+      && ProjectRootManager.getInstance(module.getProject()).getFileIndex().isInLibraryClasses(containingFile.getVirtualFile());
   }
 
-  public HibernateEngine(final HibernateConsoleContextProvider.HibernateRunContext runContext) {
+  public HibernateEngine(HibernateConsoleContextProvider.HibernateRunContext runContext) {
     myRunContext = runContext;
     myProcessListener = createProcessListener(new ActionCallback());
   }
@@ -123,11 +122,11 @@ public class HibernateEngine implements Disposable {
   }
 
   public boolean isInitialized() {
-    final ProcessHandler processHandler = myProcessHandler;
+    ProcessHandler processHandler = myProcessHandler;
     return processHandler != null && !processHandler.isProcessTerminating() && !processHandler.isProcessTerminated();
   }
 
-  public void setOutputHandler(final AbstractQueryLanguageConsole.OutputHandler outputHandler) {
+  public void setOutputHandler(AbstractQueryLanguageConsole.OutputHandler outputHandler) {
     myOutputHandler = outputHandler;
   }
 
@@ -139,17 +138,18 @@ public class HibernateEngine implements Disposable {
     return myProcessHandler;
   }
 
+  @RequiredReadAction
   public String[] getClassPath() {
-    final ArrayList<String> result = new ArrayList<String>();
+    List<String> result = new ArrayList<>();
     ContainerUtil.addIfNotNull(result, ClassPathUtil.getJarPathForClass(StringUtil.class));
     ContainerUtil.addIfNotNull(result, ClassPathUtil.getJarPathForClass(Nonnull.class));
 
-    final PersistencePackage unit = myRunContext.getPersistenceUnit();
+    PersistencePackage unit = myRunContext.getPersistenceUnit();
     if (unit != null) {
-      final Collection<DbDataSourceElement> dataSources =
+      Collection<DbDataSourceElement> dataSources =
         PersistenceUtil.getDataSources(myRunContext.getModule().getProject(), Collections.singletonList(unit));
       if (dataSources.size() == 1) {
-        final Object delegate = dataSources.iterator().next().getDelegate();
+        Object delegate = dataSources.iterator().next().getDelegate();
         if (delegate instanceof LocalDataSource) {
           for (DataSourceClasspathElement pathElement : ((LocalDataSource)delegate).getClasspathElements()) {
             for (String url : pathElement.getClassesRootUrls()) {
@@ -174,7 +174,7 @@ public class HibernateEngine implements Disposable {
     return new ConsoleOutputProcessAdapter() {
 
       @Override
-      public void processTerminated(final ProcessEvent event) {
+      public void processTerminated(ProcessEvent event) {
         super.processTerminated(event);
         myState = null;
         myProcessHandler = null;
@@ -182,7 +182,7 @@ public class HibernateEngine implements Disposable {
       }
 
       @Override
-      public void startNotified(final ProcessEvent event) {
+      public void startNotified(ProcessEvent event) {
         super.startNotified(event);
         myState = State.INIT;
         myProcessHandler = event.getProcessHandler();
@@ -198,31 +198,38 @@ public class HibernateEngine implements Disposable {
         }
       }
 
+      @Override
       public AbstractQueryLanguageConsole.OutputHandler getOutputHandler() {
         return myOutputHandler;
       }
 
       @Override
-      protected int handleDefaultOutput(final Element root) {
+      protected int handleDefaultOutput(Element root) {
         resetCurrentResultNumber();
         return super.handleDefaultOutput(root);
       }
     };
   }
 
+  @RequiredUIAccess
   public ActionCallback ensureInitialized() {
-    final ProgramRunner runner = RunnerRegistry.getInstance().findRunnerById(DefaultRunExecutor.EXECUTOR_ID);
+    ProgramRunner runner = RunnerRegistry.getInstance().findRunnerById(DefaultRunExecutor.EXECUTOR_ID);
     if (runner != null) {
-      final ActionCallback result = new ActionCallback();
+      ActionCallback result = new ActionCallback();
       myProcessListener = createProcessListener(result);
       try {
         setResponse(WAITING);
-        final DataContext dataContext = DataContext.builder()
-                                                         .parent(DataManager.getInstance().getDataContext())
-                                                         .add(ConsoleContextProvider.RUN_CONTEXT, myRunContext)
-                                                         .add(CONTENT_TO_REUSE, myDescriptor)
-                                                         .build();
-        final ExecutionEnvironment env = new ExecutionEnvironment(myRunContext.getRunConfiguration(), DefaultRunExecutor.getRunExecutorInstance(), myRunContext.getModule().getProject(), null);
+        DataContext dataContext = DataContext.builder()
+          .parent(DataManager.getInstance().getDataContext())
+          .add(ConsoleContextProvider.RUN_CONTEXT, myRunContext)
+          .add(CONTENT_TO_REUSE, myDescriptor)
+          .build();
+        ExecutionEnvironment env = new ExecutionEnvironment(
+          myRunContext.getRunConfiguration(),
+          DefaultRunExecutor.getRunExecutorInstance(),
+          myRunContext.getModule().getProject(),
+          null
+        );
         env.setDataContext(dataContext);
         env.setContentToReuse(myDescriptor);
         runner.execute(env);
@@ -246,18 +253,18 @@ public class HibernateEngine implements Disposable {
     }
   }
 
-  public void getGeneratedSql(final String hqlQuery) {
+  public void getGeneratedSql(String hqlQuery) {
     ensureState(State.FACTORY);
     sendCommand("translateQuery " + hqlQuery);
   }
 
-  public void executeHqlQuery(final String hqlQuery, final Map<String,String> parameters) {
+  public void executeHqlQuery(String hqlQuery, Map<String,String> parameters) {
     ensureState(State.FACTORY);
     sendCommand("prepareHql " + hqlQuery);
     sendCommand("executeQuery "+ AbstractQueryLanguageConsole.encodeMap(parameters));
   }
 
-  public void executeSqlQuery(final String sqlQuery, final Map<String, String> parameters) {
+  public void executeSqlQuery(String sqlQuery, Map<String, String> parameters) {
     ensureState(State.FACTORY);
     sendCommand("prepareSql " + sqlQuery);
     sendCommand("executeQuery " + AbstractQueryLanguageConsole.encodeMap(parameters));
@@ -268,14 +275,14 @@ public class HibernateEngine implements Disposable {
     sendCommand("generateDDL");
   }
 
-  private void sendCommand(@NonNls final String command) {
+  private void sendCommand(String command) {
     try {
-      final ProcessHandler processHandler = myProcessHandler;
+      ProcessHandler processHandler = myProcessHandler;
       if (processHandler != null) {
-        final OutputStream input = processHandler.getProcessInput();
+        OutputStream input = processHandler.getProcessInput();
         if (input != null) {
-          input.write(StringUtil.escapeStringCharacters(command).getBytes());
-          input.write(("\n").getBytes());
+          input.write(StringEscapeUtil.escape(command, '"').getBytes());
+          input.write("\n".getBytes());
           input.flush();
         }
       }
@@ -285,14 +292,14 @@ public class HibernateEngine implements Disposable {
     }
   }
 
-  private void ensureState(final State requiredState) {
+  private void ensureState(State requiredState) {
     while (myState.compareTo(requiredState) < 0) {
       if (myState == State.INIT) {
-        final Pair<File, String> pair = getHibernateConfigAndFactoryClass();
+        Pair<File, String> pair = getHibernateConfigAndFactoryClass();
         if (pair == null) {
           throw new IllegalStateException(HibernateLocalize.hqlconsoleUnitNotFound().get());
         }
-        final String cfgClass = myRunContext.getRunConfiguration() != null ? myRunContext.getRunConfiguration().USER_CFG_CLASS : null;
+        String cfgClass = myRunContext.getRunConfiguration() != null ? myRunContext.getRunConfiguration().USER_CFG_CLASS : null;
         sendCommand("initUserConfigurator "+ (StringUtil.isEmpty(cfgClass) ? "" : cfgClass));
         sendCommand("setConfigurationClass "+pair.second);
         sendCommand("initConfiguration "+ pair.first);
@@ -307,26 +314,24 @@ public class HibernateEngine implements Disposable {
 
   @Nullable
   private Pair<File, String> getHibernateConfigAndFactoryClass() {
-    return ApplicationManager.getApplication().runReadAction(new Computable<Pair<File, String>>() {
-      @Nullable
-      public Pair<File, String> compute() {
-        final PersistencePackage unit = myRunContext.getPersistenceUnit();
-        if (unit == null) {
-          return null;
-        }
-        else if (unit instanceof SessionFactory) {
-          final PsiFile containingFile = unit.getContainingFile();
-          assert containingFile != null;
-          return Pair.create(VirtualFileUtil.virtualToIoFile(containingFile.getVirtualFile()), getHibernateConfigurationClass());
-        }
-        else {
-          myTemporaryHibernateConfig = createTemporaryHibernateConfig(myRunContext.getModule(), unit);
-          return Pair.create(myTemporaryHibernateConfig, getHibernateConfigurationClass());
-        }
+    return ReadAction.compute(() -> {
+      PersistencePackage unit = myRunContext.getPersistenceUnit();
+      if (unit == null) {
+        return null;
+      }
+      else if (unit instanceof SessionFactory) {
+        PsiFile containingFile = unit.getContainingFile();
+        assert containingFile != null;
+        return Pair.create(VirtualFileUtil.virtualToIoFile(containingFile.getVirtualFile()), getHibernateConfigurationClass());
+      }
+      else {
+        myTemporaryHibernateConfig = createTemporaryHibernateConfig(myRunContext.getModule(), unit);
+        return Pair.create(myTemporaryHibernateConfig, getHibernateConfigurationClass());
       }
     });
   }
 
+  @Override
   public void dispose() {
     cleanup();
     myDescriptor = null;
@@ -334,7 +339,7 @@ public class HibernateEngine implements Disposable {
   }
 
   private String getHibernateConfigurationClass() {
-    final PersistenceMappings mappings = myRunContext.getFacet().getEntityMappings(myRunContext.getPersistenceUnit());
+    PersistenceMappings mappings = myRunContext.getFacet().getEntityMappings(myRunContext.getPersistenceUnit());
     for (PersistenceMappings persistenceMappings : ModelMergerUtil.getFilteredImplementations(mappings)) {
       if (persistenceMappings instanceof JamElement) {
         if (!persistenceMappings.getModelHelper().getPersistentEntities().isEmpty()) {
@@ -345,30 +350,34 @@ public class HibernateEngine implements Disposable {
     return "org.hibernate.cfg.Configuration";
   }
 
-  private File createTemporaryHibernateConfig(final Module module, final PersistencePackage unit) {
-    @NonNls final String fileName = module.getName().replace(' ', '_') + "-hibernate-" + System.currentTimeMillis() + ".cfg.xml";
-    final FileTemplate template = FileTemplateManager.getInstance()
-        .getJ2eeTemplate(HibernateDescriptorsConstants.HIBERNATE_CONFIGURATION_META_DATA.getDefaultVersion().getTemplateName());
-    final XmlFile xmlFile = (XmlFile)PsiFileFactory.getInstance(module.getProject()).createFileFromText(fileName, FileTypeRegistry.getInstance().getFileTypeByExtension("xml"), template.getText());
+  @RequiredReadAction
+  private File createTemporaryHibernateConfig(Module module, PersistencePackage unit) {
+    String fileName = module.getName().replace(' ', '_') + "-hibernate-" + System.currentTimeMillis() + ".cfg.xml";
+    FileTemplate template = FileTemplateManager.getInstance()
+      .getJ2eeTemplate(HibernateDescriptorsConstants.HIBERNATE_CONFIGURATION_META_DATA.getDefaultVersion().getTemplateName());
+    XmlFile xmlFile = (XmlFile)PsiFileFactory.getInstance(module.getProject())
+      .createFileFromText(fileName, FileTypeRegistry.getInstance().getFileTypeByExtension("xml"), template.getText());
 
-    final DomFileElement<HibernateConfiguration> fileElement =
-        DomManager.getDomManager(module.getProject()).getFileElement(xmlFile, HibernateConfiguration.class);
+    DomFileElement<HibernateConfiguration> fileElement =
+      DomManager.getDomManager(module.getProject()).getFileElement(xmlFile, HibernateConfiguration.class);
     assert fileElement != null;
-    final SessionFactory sf = fileElement.getRootElement().getSessionFactory();
+    SessionFactory sf = fileElement.getRootElement().getSessionFactory();
     for (GenericValue<PsiJavaPackage> value : unit.getModelHelper().getPackages()) {
       sf.addMapping().getPackage().setStringValue(value.getStringValue());
     }
     for (GenericValue<PsiFile> value : unit.getModelHelper().getJarFiles()) {
       sf.addMapping().getJar().setStringValue(value.getStringValue());
     }
-    final THashSet<String> classesNames = new THashSet<String>();
-    final List<? extends GenericValue<PsiClass>> classes = unit.getModelHelper().getClasses();
+    Set<String> classesNames = new LinkedHashSet<>();
+    List<? extends GenericValue<PsiClass>> classes = unit.getModelHelper().getClasses();
     for (GenericValue<PsiClass> value : classes) {
       ContainerUtil.addIfNotNull(classesNames, value.getStringValue());
     }
     if (classes.isEmpty()) {
-      final JamEntityMappings jamMappings = ModelMergerUtil.getImplementation(
-              myRunContext.getFacet().getEntityMappings(myRunContext.getPersistenceUnit()), JamEntityMappings.class);
+      JamEntityMappings jamMappings = ModelMergerUtil.getImplementation(
+        myRunContext.getFacet().getEntityMappings(myRunContext.getPersistenceUnit()),
+        JamEntityMappings.class
+      );
       if (jamMappings != null) {
         for (Entity entity : jamMappings.getEntities()) {
           ContainerUtil.addIfNotNull(classesNames, entity.getClazz().getStringValue());
@@ -378,14 +387,14 @@ public class HibernateEngine implements Disposable {
     for (String name : classesNames) {
       sf.addMapping().getClazz().setStringValue(name);
     }
-    final ProjectFileIndex index = ProjectRootManager.getInstance(module.getProject()).getFileIndex();
+    ProjectFileIndex index = ProjectRootManager.getInstance(module.getProject()).getFileIndex();
     for (GenericValue<PersistenceMappings> value : unit.getModelHelper().getMappingFiles(PersistenceMappings.class)) {
-      final PersistenceMappings mappings = value.getValue();
+      PersistenceMappings mappings = value.getValue();
       if (mappings != null) {
-        final PsiFile containingFile = mappings.getContainingFile();
+        PsiFile containingFile = mappings.getContainingFile();
         assert containingFile != null;
-        final VirtualFile virtualFile = containingFile.getVirtualFile();
-        final VirtualFile sourceRoot = index.getSourceRootForFile(virtualFile);
+        VirtualFile virtualFile = containingFile.getVirtualFile();
+        VirtualFile sourceRoot = index.getSourceRootForFile(virtualFile);
         if (sourceRoot != null) {
           sf.addMapping().getResource().setStringValue(VirtualFileUtil.getRelativePath(virtualFile, sourceRoot, '/'));
         }
@@ -395,18 +404,16 @@ public class HibernateEngine implements Disposable {
         }
       }
     }
-    final Properties properties = unit.getModelHelper().getPersistenceUnitProperties();
+    Properties properties = unit.getModelHelper().getPersistenceUnitProperties();
     for (Object key : properties.keySet()) {
-      final String name = (String)key;
+      String name = (String)key;
       HibernateUtil.setSessionFactoryProperty(sf, name, properties.getProperty(name));
     }
     if (!properties.containsKey(HibernateUtil.getFullPropertyName(HibernatePropertiesConstants.URL))) {
-      final String dataSourceId = myRunContext.getFacet().getDataSourceId(myRunContext.getPersistenceUnit());
+      String dataSourceId = myRunContext.getFacet().getDataSourceId(myRunContext.getPersistenceUnit());
       if (dataSourceId != null) {
-        final DataSource dataSource = DataSourceManager.getInstance(myRunContext.getModule().getProject()).getDataSourceByID(dataSourceId);
-        if (dataSource instanceof LocalDataSource) {
-          final LocalDataSource localDataSource = (LocalDataSource)dataSource;
-
+        DataSource dataSource = DataSourceManager.getInstance(myRunContext.getModule().getProject()).getDataSourceByID(dataSourceId);
+        if (dataSource instanceof LocalDataSource localDataSource) {
           HibernateUtil.setSessionFactoryProperty(sf, HibernateUtil.getFullPropertyName(HibernatePropertiesConstants.DRIVER), localDataSource.getDriverClass());
           HibernateUtil.setSessionFactoryProperty(sf, HibernateUtil.getFullPropertyName(HibernatePropertiesConstants.URL), localDataSource.getUrl());
           HibernateUtil.setSessionFactoryProperty(sf, HibernateUtil.getFullPropertyName(HibernatePropertiesConstants.USER), localDataSource.getUsername());
@@ -420,8 +427,8 @@ public class HibernateEngine implements Disposable {
     catch (IncorrectOperationException e) {
       // nothing
     }
-    final File path = CompilerPaths.getGeneratedDataDirectory(module.getProject());
-    final File file = new File(path, fileName);
+    File path = CompilerPaths.getGeneratedDataDirectory(module.getProject());
+    File file = new File(path, fileName);
     try {
       file.getParentFile().mkdirs();
       FileUtil.writeToFile(file, xmlFile.getText().getBytes());
@@ -433,11 +440,10 @@ public class HibernateEngine implements Disposable {
     return file;
   }
 
-  private void setResponse(final Object response) {
+  private void setResponse(Object response) {
     synchronized (myResponse) {
       myResponse.set(response);
       myResponse.notifyAll();
     }
   }
-
 }
